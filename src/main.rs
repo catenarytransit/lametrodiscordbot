@@ -99,7 +99,46 @@ async fn fetch_alerts(client: &Client, url: &str) -> Result<AlertsResponse, reqw
     resp.json::<AlertsResponse>().await
 }
 
+fn is_spanish_language(language: Option<&str>) -> bool {
+    language
+        .map(|language| {
+            let language = language.trim().to_ascii_lowercase();
+            language == "es" || language.starts_with("es-") || language.starts_with("es_")
+        })
+        .unwrap_or(false)
+}
+
+fn retain_non_spanish_translations(text: &mut Option<models::AspenTranslatedString>) {
+    if let Some(text) = text {
+        text.translation
+            .retain(|translation| !is_spanish_language(translation.language.as_deref()));
+    }
+}
+
+fn strip_spanish_translations(alert: &mut AspenisedAlert) {
+    retain_non_spanish_translations(&mut alert.url);
+    retain_non_spanish_translations(&mut alert.header_text);
+    retain_non_spanish_translations(&mut alert.description_text);
+    retain_non_spanish_translations(&mut alert.tts_header_text);
+    retain_non_spanish_translations(&mut alert.tts_description_text);
+    retain_non_spanish_translations(&mut alert.image_alternative_text);
+    retain_non_spanish_translations(&mut alert.cause_detail);
+    retain_non_spanish_translations(&mut alert.effect_detail);
+
+    if let Some(image) = alert.image.as_mut() {
+        image
+            .localised_image
+            .retain(|image| !is_spanish_language(image.language.as_deref()));
+    }
+}
+
 fn filter_alerts(url: &str, data: &mut AlertsResponse) {
+    // Strip Spanish translations before hashing or building Discord messages. This means
+    // a Spanish-only translation change will not generate an English "updated" alert.
+    for alert in data.alerts.values_mut() {
+        strip_spanish_translations(alert);
+    }
+
     data.alerts.retain(|_, alert| {
         let header = alert
             .header_text
@@ -122,8 +161,10 @@ fn filter_alerts(url: &str, data: &mut AlertsResponse) {
 
         let full_text_lower = format!("{} {} {}", header, desc, alert_url).to_lowercase();
         let full_text_exact = format!("{} {} {}", header, desc, alert_url);
+        let has_non_spanish_message = !header.trim().is_empty() || !desc.trim().is_empty();
 
-        !full_text_lower.contains("uber voucher")
+        has_non_spanish_message
+            && !full_text_lower.contains("uber voucher")
             && !full_text_lower.contains("r.uber.com")
             && !full_text_exact.contains("IS EXPERIENCING A SIGNIFICANT DELAY")
     });
