@@ -387,6 +387,15 @@ fn save_state(state: &StateStore) -> std::io::Result<()> {
     Ok(())
 }
 
+fn alert_label(periods: &[models::AspenTimeRange], now: u64) -> &'static str {
+    let first_start = periods.iter().map(|period| period.start.unwrap_or(0)).min();
+    if first_start.is_some_and(|start| start > now + 3600) {
+        "Upcoming Alert"
+    } else {
+        "Alert"
+    }
+}
+
 async fn send_discord_webhook(
     client: &Client,
     webhook_url: &str,
@@ -442,10 +451,12 @@ async fn send_discord_webhook(
 
     let info_text = info_parts.join(" / ");
 
+    let now = Utc::now();
+    let label = alert_label(&alert.active_period, now.timestamp() as u64);
     let title_text = if info_text.is_empty() {
-        "Alert".to_string()
+        label.to_string()
     } else {
-        format!("Alert {}", info_text)
+        format!("{label} {info_text}")
     };
 
     let title = if is_update {
@@ -484,20 +495,18 @@ async fn send_discord_webhook(
                 })
                 .unwrap_or_else(|| "Start".to_string());
 
-            let end_str = period
+            description.push_str(&format!("\n• {start_str}"));
+            if let Some(end) = period
                 .end
                 .and_then(|s| Utc.timestamp_opt(s as i64, 0).single())
-                .map(|dt| {
-                    let la_time = dt.with_timezone(&Los_Angeles);
-                    format!(
-                        "{} (<t:{}:R>)",
-                        la_time.format("%Y-%m-%d %H:%M"),
-                        dt.timestamp()
-                    )
-                })
-                .unwrap_or_else(|| "Indefinitely".to_string());
-
-            description.push_str(&format!("\n• {} - {}", start_str, end_str));
+            {
+                let la_time = end.with_timezone(&Los_Angeles);
+                description.push_str(&format!(
+                    " - {} (<t:{}:R>)",
+                    la_time.format("%Y-%m-%d %H:%M"),
+                    end.timestamp()
+                ));
+            }
         }
     }
 
@@ -528,7 +537,7 @@ async fn send_discord_webhook(
         "footer": {
             "text": format!("Catenary Maps • Alert ID: {}", alert_id)
         },
-        "timestamp": Utc::now().to_rfc3339()
+        "timestamp": now.to_rfc3339()
     });
 
     if let Some(u) = url {
@@ -609,5 +618,21 @@ mod tests {
             assert!(!is_multi, "Detected as multi-sentence: {}", ex);
             assert!(!is_important, "Detected as important: {}", ex);
         }
+    }
+}
+
+#[cfg(test)]
+mod alert_label_tests {
+    use super::{alert_label, models::AspenTimeRange};
+
+    #[test]
+    fn upcoming_requires_every_start_to_be_more_than_an_hour_away() {
+        let period = |start| AspenTimeRange { start, end: None };
+        let label = |periods: &[AspenTimeRange]| alert_label(periods, 1000);
+        assert_eq!(label(&[]), "Alert");
+        assert_eq!(label(&[period(Some(4600))]), "Alert");
+        assert_eq!(label(&[period(Some(4601))]), "Upcoming Alert");
+        assert_eq!(label(&[period(Some(5000)), period(Some(900))]), "Alert");
+        assert_eq!(label(&[period(Some(5000)), period(None)]), "Alert");
     }
 }
